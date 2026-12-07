@@ -1,7 +1,30 @@
+import hashlib
 import os
+import re
+import ssl
 import unittest
 
 import certifi
+
+
+# SHA-256 fingerprints of the e-Tugra root certificates that must no longer be
+# trusted (CVE-2023-37920, GHSA-xqr8-7jwr-rhp7).
+ETUGRA_ROOT_SHA256 = {
+    # E-Tugra Certification Authority
+    "b0bfd52bb0d7d9bd92bf5d4dc13da255c02c542f378365ea893911f55e55f23c",
+    # E-Tugra Global Root CA RSA v3
+    "ef66b0b10a3cdb9f2e3648c76bd2af18ead2bfe6f117655e28c4060da1a3f4c2",
+    # E-Tugra Global Root CA ECC v3
+    "873f4685fa7f563625252e6d36bcd7f16fc24951f264e47e1b954f4908cdca13",
+}
+
+PEM_CERT_RE = re.compile(
+    r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL
+)
+
+
+def _sha256(der: bytes) -> str:
+    return hashlib.sha256(der).hexdigest()
 
 
 class TestCertifi(unittest.TestCase):
@@ -16,3 +39,24 @@ class TestCertifi(unittest.TestCase):
         assert os.path.exists(
             os.path.join(os.path.dirname(certifi.__file__), 'py.typed')
         )
+
+    def test_etugra_roots_not_in_bundle(self) -> None:
+        pems = PEM_CERT_RE.findall(certifi.contents())
+        assert pems
+        fingerprints = {_sha256(ssl.PEM_cert_to_DER_cert(pem)) for pem in pems}
+        assert not fingerprints & ETUGRA_ROOT_SHA256
+
+    def test_etugra_roots_not_trusted(self) -> None:
+        # Load the bundle exactly as a TLS client would and make sure none of
+        # the e-Tugra roots ends up as a trust anchor.
+        context = ssl.create_default_context(cafile=certifi.where())
+        anchors = context.get_ca_certs(binary_form=True)
+        assert anchors
+        fingerprints = {_sha256(der) for der in anchors}
+        assert not fingerprints & ETUGRA_ROOT_SHA256
+
+        for cert in context.get_ca_certs():
+            for rdn in cert["subject"]:
+                for _, value in rdn:
+                    assert "e-tugra" not in value.lower()
+                    assert "e-tuğra" not in value.lower()
