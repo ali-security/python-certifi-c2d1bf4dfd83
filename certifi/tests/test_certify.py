@@ -18,6 +18,13 @@ ETUGRA_ROOT_SHA256 = {
     "873f4685fa7f563625252e6d36bcd7f16fc24951f264e47e1b954f4908cdca13",
 }
 
+# SHA-256 fingerprints of the GLOBALTRUST root certificates that must no longer
+# be trusted (CVE-2024-39689, GHSA-248v-346w-9cwc).
+GLOBALTRUST_ROOT_SHA256 = {
+    # GLOBALTRUST 2020
+    "9a296a5182d1d451a2e37f439b74daafa267523329f90f9a0d2007c334e23c9a",
+}
+
 PEM_CERT_RE = re.compile(
     r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL
 )
@@ -60,3 +67,25 @@ class TestCertifi(unittest.TestCase):
                 for _, value in rdn:
                     assert "e-tugra" not in value.lower()
                     assert "e-tuğra" not in value.lower()
+
+    def test_globaltrust_roots_not_in_bundle(self) -> None:
+        pems = PEM_CERT_RE.findall(certifi.contents())
+        assert pems
+        fingerprints = {_sha256(ssl.PEM_cert_to_DER_cert(pem)) for pem in pems}
+        assert not fingerprints & GLOBALTRUST_ROOT_SHA256
+        assert "GLOBALTRUST" not in certifi.contents()
+
+    def test_globaltrust_roots_not_trusted(self) -> None:
+        # Load the bundle exactly as a TLS client would and make sure none of
+        # the GLOBALTRUST roots ends up as a trust anchor.
+        context = ssl.create_default_context(cafile=certifi.where())
+        anchors = context.get_ca_certs(binary_form=True)
+        assert anchors
+        fingerprints = {_sha256(der) for der in anchors}
+        assert not fingerprints & GLOBALTRUST_ROOT_SHA256
+
+        for cert in context.get_ca_certs():
+            for rdn in cert["subject"]:
+                for _, value in rdn:
+                    assert "globaltrust" not in value.lower()
+                    assert "e-commerce monitoring" not in value.lower()
