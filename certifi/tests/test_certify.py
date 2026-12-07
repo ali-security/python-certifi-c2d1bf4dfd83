@@ -25,6 +25,13 @@ GLOBALTRUST_ROOT_SHA256 = {
     "9a296a5182d1d451a2e37f439b74daafa267523329f90f9a0d2007c334e23c9a",
 }
 
+# SHA-256 fingerprints of the emSign root certificates that must no longer be
+# trusted (CVE-2026-144304).
+EMSIGN_ROOT_SHA256 = {
+    # emSign ECC Root CA - G3
+    "86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b",
+}
+
 PEM_CERT_RE = re.compile(
     r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL
 )
@@ -89,3 +96,24 @@ class TestCertifi(unittest.TestCase):
                 for _, value in rdn:
                     assert "globaltrust" not in value.lower()
                     assert "e-commerce monitoring" not in value.lower()
+
+    def test_emsign_ecc_g3_root_not_in_bundle(self) -> None:
+        pems = PEM_CERT_RE.findall(certifi.contents())
+        assert pems
+        fingerprints = {_sha256(ssl.PEM_cert_to_DER_cert(pem)) for pem in pems}
+        assert not fingerprints & EMSIGN_ROOT_SHA256
+        assert "emSign ECC Root CA - G3" not in certifi.contents()
+
+    def test_emsign_ecc_g3_root_not_trusted(self) -> None:
+        # Load the bundle exactly as a TLS client would and make sure the
+        # emSign ECC Root CA - G3 root does not end up as a trust anchor.
+        context = ssl.create_default_context(cafile=certifi.where())
+        anchors = context.get_ca_certs(binary_form=True)
+        assert anchors
+        fingerprints = {_sha256(der) for der in anchors}
+        assert not fingerprints & EMSIGN_ROOT_SHA256
+
+        for cert in context.get_ca_certs():
+            for rdn in cert["subject"]:
+                for _, value in rdn:
+                    assert "emsign ecc root ca - g3" not in value.lower()
